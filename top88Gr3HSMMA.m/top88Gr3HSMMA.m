@@ -1,4 +1,4 @@
-function top88_group3(nelx,nely,volfrac,penal,rmin,ft,previewonly,geomimg)
+function top88Gr3HSMMA(nelx,nely,volfrac,penal,rmin,ft,previewonly,geomimg)
 % previewonly (optional, default 0): if 1, only draw the geometry preview
 %   (voids / solid ring / mount-load nodes / bolt-support nodes) and return,
 %   so hole positions can be checked instantly without running the optimizer.
@@ -26,13 +26,13 @@ useAM      = 0;       % Stage 4: Langelaar additive-manufacturing overhang filte
 baseplate  = 'S';     % AM build direction baseplate: 'N' 'E' 'S' 'W'
 useHS      = 1;       % Stage 5: Heaviside projection + beta-continuation (uses MMA)
 eta        = 0.5;     % Heaviside projection threshold
-useRobust  = 0;       % Stage 6: bolt-failure robustness constraint (OFF: get a clean baseline truss first, like top88HSmma)
+useRobust  = 1;       % Stage 6: bolt-failure robustness constraint (ON: forces every bolt onto a real load path, no floating supports)
 tau        = 0.5;     % max allowed relative compliance rise if one bolt fails
 maxloop    = 300;     % iteration cap (raised so beta-continuation can climb to a crisp level)
 % --- Option C: keep the imported silhouette SHAPE fixed, optimize interior --
-fixedBoundary = 1;    % 1 = lock a solid border around the silhouette (solid outline, like the hole rings)
-boundaryWidth = 2;    % thickness (in elements) of that fixed solid border
-ringW         = 2;    % uniform thickness (in elements) of the solid ring kept around EVERY hole
+fixedBoundary = 0;    % 0 = boundary is free (topology-optimized); only hole positions stay fixed
+boundaryWidth = 1;    % thickness (in elements) of that fixed solid border
+ringW         = 1;    % uniform thickness (in elements) of the solid ring kept around EVERY hole
 % =========================================================================
 % =========================================================================
 % top88_group3.m  --  ME46325 Computational Design, Group 3
@@ -61,8 +61,8 @@ ringW         = 2;    % uniform thickness (in elements) of the solid ring kept a
 %       -> bolt-failure robustness constraint (Stage 6).
 %
 % Run example:
-%   top88_group3(240,120,0.5,3,2,2)        % wide 2:1 domain (matches grey target)
-%   top88_group3(240,120,0.5,3,2,2,1)      % previewonly: check holes/load/supports first
+%   top88Gr3HSMMA(240,120,0.5,3,2,2)        % wide 2:1 domain (matches grey target)
+%   top88Gr3HSMMA(240,120,0.5,3,2,2,1)      % previewonly: check holes/load/supports first
 % =========================================================================
 
 %% MATERIAL PROPERTIES
