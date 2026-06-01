@@ -20,7 +20,9 @@ if nargin < 8, geomimg = ''; end
 % Load cases on the mount hole: rows = [angle_deg, magnitude, probability].
 %   angle = force direction (deg, CCW from +x; -90 = straight down).
 %   The force is distributed over the mount-hole rim nodes (Papers 1,2).
-loadcases = [ -90, 1.0, 1.00 ];   % single static powertrain weight (down)
+loadcases = [ -90, 1.0, 0.50;    % straight down (primary powertrain weight)
+              -45, 1.0, 0.25;    % down-and-to-the-right  -> engages bolt 3 (right lobe)
+             -135, 1.0, 0.25 ];  % down-and-to-the-left   -> balances the left side
 useProbWeights = 1;   % 1 = probability weights (Stage 3+); 0 = equal weights (Stage 2)
 useAM      = 0;       % Stage 4: Langelaar additive-manufacturing overhang filter (OFF: manufacturability not yet in scope)
 baseplate  = 'S';     % AM build direction baseplate: 'N' 'E' 'S' 'W'
@@ -145,8 +147,12 @@ bot_right_void = (Xel >= x_rect2) & (Xel <= nelx) & (Y_local >= 0) & ...
 
 % --- Combined region masks ---------------------------------------------
 % Passive VOID  = mount-hole interior + bolt-hole interiors + frame voids.
-% Passive SOLID = mount ring (density fixed at 1).
-% DESIGN region = everything else (free density).
+% Passive SOLID = solid rings around the holes (density fixed at 1).
+% DESIGN region = the gray BRACKET SILHOUETTE only (NOT the full rectangle):
+%                 the frame-shaping voids above carve the domain down to the
+%                 bracket outline, so the optimizer starts from / stays inside
+%                 that shape and the result follows it. It never uses the white
+%                 corners of the full rectangle.
 total_void = hole_void | bolt_void | topleft_void | topright_void | ...
              botleft_void | bot_rect_void | bot_rect2_void | bot_right_void;
 passive_solid = false(nely,nelx);   % no solid ring -- every hole is just a void
