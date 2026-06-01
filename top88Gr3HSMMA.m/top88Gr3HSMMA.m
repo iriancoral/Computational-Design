@@ -20,21 +20,44 @@ if nargin < 8, geomimg = ''; end
 % Load cases on the mount hole: rows = [angle_deg, magnitude, probability].
 %   angle = force direction (deg, CCW from +x; -90 = straight down).
 %   The force is distributed over the mount-hole rim nodes (Papers 1,2).
-loadcases = [ -90, 1.0, 0.50;    % straight down (primary powertrain weight)
-              -45, 1.0, 0.25;    % down-and-to-the-right  -> engages bolt 3 (right lobe)
-             -135, 1.0, 0.25 ];  % down-and-to-the-left   -> balances the left side
+% 10 load cases: the shaft can push in any in-plane direction, so sample 10
+% directions evenly around the full circle, equally likely. Robust to load
+% direction and encourages an omnidirectionally-stiff, dispersed structure.
+nLCwanted = 10;
+angs = -180 : 360/nLCwanted : 180;  angs(end) = [];           % 10 directions, 36 deg apart
+loadcases = [angs(:), ones(nLCwanted,1), ones(nLCwanted,1)/nLCwanted];
 useProbWeights = 1;   % 1 = probability weights (Stage 3+); 0 = equal weights (Stage 2)
 useAM      = 0;       % Stage 4: Langelaar additive-manufacturing overhang filter (OFF: manufacturability not yet in scope)
 baseplate  = 'S';     % AM build direction baseplate: 'N' 'E' 'S' 'W'
 useHS      = 1;       % Stage 5: Heaviside projection + beta-continuation (uses MMA)
 eta        = 0.5;     % Heaviside projection threshold
 useRobust  = 1;       % Stage 6: bolt-failure robustness constraint (ON: forces every bolt onto a real load path, no floating supports)
-tau        = 0.5;     % max allowed relative compliance rise if one bolt fails
+tau        = 0.2;     % max allowed relative compliance rise if one bolt fails (tightened 0.5->0.2 so
+                      % the design can't survive on two bolts alone -> forces bolt 3 onto a load path)
 maxloop    = 300;     % iteration cap (raised so beta-continuation can climb to a crisp level)
 % --- Option C: keep the imported silhouette SHAPE fixed, optimize interior --
 fixedBoundary = 0;    % 0 = boundary is free (topology-optimized); only hole positions stay fixed
 boundaryWidth = 1;    % thickness (in elements) of that fixed solid border
 ringW         = 1;    % uniform thickness (in elements) of the solid ring kept around EVERY hole
+% --- Connectivity guarantee (hard requirement: no floating holes) --------
+useTie        = 1;    % 1 = lock thin SOLID bridges so every hole is tied into one connected body
+tieW          = 1.5;  % tie half-width (elements) -> a solid bridge ~2*tieW wide
+% --- Design-region SHAPE: narrow band hugging the holes/struts -----------
+% Instead of the wide parametric bracket, make the grey design region a TUBE of
+% half-width bandW around the hole-to-hole struts, so it follows the holes.
+useBand       = 1;    % 1 = design region = band around the struts; 0 = original parametric silhouette
+bandW         = 20;   % band half-width (elements): bigger = wider grey around the struts
+% --- Stage 7+: local volume (infill) constraint -- DISPERSE the mass ------
+% Jun Wu et al. (2017) bone-like infill: cap the material density inside every
+% r_hat-neighbourhood so the optimizer cannot pile all mass in the loaded corner.
+useInfill = 1;        % 1 = local volume constraint (uniform porous dispersion) -- Jun Wu Infill.m method
+vol_local = 0.3;      % max local volume fraction within radius r_hat (lower = more porous/dispersed; MUST stay > volfrac)
+r_hat     = 20;       % radius (elements) over which local volume is measured (cell size of the infill)
+pInfill   = 16;       % p-norm exponent aggregating the per-element local-volume limits into one constraint
+% --- Per-strut equal-material regions -- balance mass across the struts ---
+% Split the design domain into one region per strut (each link between holes)
+% and force every region to hold the SAME amount of design material.
+useRegions = 0;       % 1 = equal design-material volume in every per-strut region
 % =========================================================================
 % =========================================================================
 % top88_group3.m  --  ME46325 Computational Design, Group 3
@@ -185,7 +208,40 @@ for b = 1:nBolts
   bolt_void = bolt_void | (sqrt((Xel-boltholes(b,1)).^2 + (Yel-boltholes(b,2)).^2) <= boltholes(b,3));
 end
 holes      = mount_void | bolt_void;
-silhouette = ~total_void | holes;          % bracket shape, hole interiors included
+
+% Struts = minimum spanning tree of the hole centres. Shared by the band
+% silhouette (here), the connectivity ties, and the per-strut regions.
+if useBand || useTie || useRegions
+  pts = [xhole, yhole; boltholes(:,1:2)];        % hole centres: mount first, then bolts
+  np  = size(pts,1);
+  inT = false(np,1); inT(1) = true;  edges = zeros(np-1,2);  ne = 0;
+  while ~all(inT)                                % Prim's MST (no toolbox)
+    best = inf; bi = 0; bj = 0;
+    for ii = find(inT)'
+      for jj = find(~inT)'
+        dij = hypot(pts(ii,1)-pts(jj,1), pts(ii,2)-pts(jj,2));
+        if dij < best, best = dij; bi = ii; bj = jj; end
+      end
+    end
+    ne = ne+1; edges(ne,:) = [bi bj]; inT(bj) = true;
+  end
+end
+
+if useBand
+  % design region = a tube of half-width bandW around the strut chain, so the
+  % grey hugs the holes/struts instead of the wide parametric bracket.
+  dStrut = inf(nely,nelx);
+  for e = 1:ne
+    A = pts(edges(e,1),:); B = pts(edges(e,2),:);
+    AB = B - A; L2 = max(AB*AB', eps);
+    t  = min(1, max(0, ((Xel-A(1))*AB(1) + (Yel-A(2))*AB(2))/L2));
+    px = A(1) + t*AB(1); py = A(2) + t*AB(2);
+    dStrut = min(dStrut, sqrt((Xel-px).^2 + (Yel-py).^2));
+  end
+  silhouette = (dStrut <= bandW) | holes;    % narrow band hugging the struts/holes
+else
+  silhouette = ~total_void | holes;          % original parametric bracket silhouette
+end
 
 % solid rings around every hole (mount + bolts) -> holes can never disappear
 % Uniform ring: each ring is exactly ringW elements thick, measured outward
@@ -198,6 +254,25 @@ for b = 1:nBolts
 end
 passive_solid = passive_solid | allrings;
 
+% --- Connectivity ties: thin solid bridges so NO hole floats -------------
+% Lock a thin solid bridge along each strut (the MST edges computed above) so
+% every hole is tied into one connected skeleton. Bridges are clipped to the
+% silhouette and never enter a hole. (Set useTie=0 to drop them -- with a narrow
+% band they are usually redundant, since the band is already a connected tube.)
+if useTie
+  tie = false(nely,nelx);
+  for e = 1:ne
+    A = pts(edges(e,1),:); B = pts(edges(e,2),:);
+    AB = B - A; L2 = AB*AB';
+    if L2 < eps, continue; end
+    t  = ((Xel-A(1))*AB(1) + (Yel-A(2))*AB(2)) / L2;   % projection param onto AB
+    t  = min(1, max(0, t));                            % clamp to the finite segment
+    px = A(1) + t*AB(1); py = A(2) + t*AB(2);          % nearest point on segment
+    tie = tie | (sqrt((Xel-px).^2 + (Yel-py).^2) <= tieW);
+  end
+  passive_solid = passive_solid | (tie & silhouette & ~holes);  % solid, inside shape, not in holes
+end
+
 % Option C: lock a solid border band so the silhouette SHAPE stays rigid
 if fixedBoundary
   passive_solid = passive_solid | boundary_band(silhouette, boundaryWidth);
@@ -209,6 +284,26 @@ total_void    = ~silhouette | holes;                   % background + holes are 
 design_mask   = silhouette & ~passive_solid & ~holes;  % free design variables
 ndesign       = max(nnz(design_mask),1);               % # free cells (for volfrac)
 solidcount    = nnz(passive_solid);                    % # locked-solid cells
+
+% --- Per-strut regions: one area per strut, each holding equal material ---
+% Assign every design element to the NEAREST strut (MST edge). The optimizer is
+% then forced (see the iReg constraints) to put the SAME amount of material in
+% each region, so the mass is split evenly across the three struts.
+if useRegions
+  nReg  = ne;                                          % one region per strut
+  regID = zeros(nely,nelx);  bestd = inf(nely,nelx);
+  for e = 1:ne
+    A = pts(edges(e,1),:); B = pts(edges(e,2),:);
+    AB = B - A; L2 = max(AB*AB', eps);
+    t  = min(1, max(0, ((Xel-A(1))*AB(1) + (Yel-A(2))*AB(2))/L2));
+    px = A(1) + t*AB(1); py = A(2) + t*AB(2);
+    dseg = (Xel-px).^2 + (Yel-py).^2;                  % squared distance to this strut
+    upd = dseg < bestd;  bestd(upd) = dseg(upd);  regID(upd) = e;
+  end
+  regMask = cell(nReg,1);
+  for e = 1:nReg, regMask{e} = design_mask & (regID==e); end
+  Vtar = volfrac*ndesign/nReg;                         % equal material budget per region
+end
 
 %% ----------------------------------------------------------------------
 %% LOADS AND SUPPORTS
@@ -262,7 +357,10 @@ U = zeros(ndof,1);
 % ring. Red dots = mount-hole load nodes. Blue dots = bolt-hole fixed nodes.
 preview = 0.7*ones(nely,nelx);       % design region (light gray)
 preview(total_void)    = 1.0;        % void (white)
-preview(passive_solid) = 0.3;        % solid non-design ring (dark gray)
+if useRegions                        % tint each per-strut region a distinct gray level
+  for e = 1:nReg, preview(regMask{e}) = 0.45 + 0.18*(e-1); end
+end
+preview(passive_solid) = 0.3;        % solid ring/ties (dark gray) -- drawn on top
 figure(2); clf; colormap(gray);
 set(gcf,'Position',[200 120 700 700]);                 % roomy, squarish window
 imagesc(preview); caxis([0 1]); axis equal; axis off; hold on;
@@ -300,6 +398,30 @@ end
 H = sparse(iH,jH,sH);
 Hs = sum(H,2);
 
+%% PREPARE PDE FILTER (for the local-volume / infill constraint, Jun Wu 2017)
+% A Helmholtz-type PDE filter computes the neighbourhood-averaged density over
+% radius r_hat. x_pde_hat = TF'*(KF \ (TF*xPhys)) gives each element's LOCAL
+% volume fraction; the p-norm of that field is then capped at vol_local.
+if useInfill
+  edofVecF = reshape(nodenrs(1:end-1,1:end-1),nelx*nely,1);
+  edofMatF = repmat(edofVecF,1,4)+repmat([0 nely+(1:2) 1],nelx*nely,1);
+  iKF = reshape(kron(edofMatF,ones(4,1))',16*nelx*nely,1);
+  jKF = reshape(kron(edofMatF,ones(1,4))',16*nelx*nely,1);
+  iTF = reshape(edofMatF,4*nelx*nely,1);
+  jTF = reshape(repmat(1:nelx*nely,4,1)',4*nelx*nely,1);
+  sTF = repmat(1/4,4*nelx*nely,1);
+  TF  = sparse(iTF,jTF,sTF);
+  RminF = r_hat/2/sqrt(3);
+  KEF = RminF^2*[4 -1 -2 -1; -1 4 -1 -2; -2 -1 4 -1; -1 -2 -1 4]/6 + ...
+              [4 2 1 2; 2 4 2 1; 1 2 4 2; 2 1 2 4]/36;
+  sKF = reshape(KEF(:)*ones(1,nelx*nely),16*nelx*nely,1);
+  KF  = sparse(iKF,jKF,sKF);
+  LF  = chol(KF,'lower');
+  % p-norm target: if every cell sat exactly at vol_local, the p-norm would equal this.
+  vol_local_pNorm = (nelx*nely*vol_local^pInfill)^(1/pInfill);
+  dmask = double(design_mask(:));   % local volume is measured on DESIGN material only
+end
+
 %% INITIALIZE ITERATION
 % (ported from top88HSmma.m line 57 onward, adapted to this bracket project:
 %  multi-load weighted FE, AM overhang filter, Heaviside projection, and the
@@ -313,6 +435,7 @@ end
 % the Heaviside continuation, so P is re-passed each call.
 P.H=H; P.Hs=Hs; P.KE=KE; P.iK=iK; P.jK=jK; P.edofMat=edofMat;
 P.penal=penal; P.E0=E0; P.Emin=Emin; P.nely=nely; P.nelx=nelx; P.ndof=ndof;
+P.kart = 1e-8;   % weak artificial ground (vs solid E0=1) so bolt-failure solves stay finite & differentiable
 P.useAM=useAM; P.useHS=useHS; P.baseplate=baseplate; P.eta=eta;
 P.total_void=total_void; P.passive_solid=passive_solid;
 P.nLC=nLC; P.F=F; P.w=w;
@@ -325,8 +448,12 @@ x(total_void)=0; x(passive_solid)=1;           % holes void, ring solid
 
 useMMA = useHS || useRobust;                    % OC: Stage 2-4 (volume only)
                                                 % MMA: Stage 5-6 (HS / bolt-failure)
+useMMA = useMMA || useInfill || useRegions;     % these extra constraints also need MMA
 if useMMA
-  if useRobust, m = 1 + nBolts; else m = 1; end   % #constraints (volume [+ bolts])
+  m = 1;                                          % constraint 1 = global volume
+  if useRobust,  iBolt = m + (1:nBolts); m = m + nBolts; end  % bolt-failure constraints
+  if useInfill,  iInf  = m + 1;          m = m + 1;      end  % local-volume (infill) constraint
+  if useRegions, iReg  = m + (1:nReg);   m = m + nReg;   end  % per-strut equal-material constraints
   n = nelx*nely;
   % IMPORTANT: keep full [0,1] bounds for ALL variables. Setting xmin==xmax on
   % passive cells makes MMA divide by (xmax-xmin)=0 -> NaN -> singular subsolv.
@@ -373,7 +500,7 @@ while (change > 0.01) && (loop < maxloop)
     % constraint 1: volume of the DESIGN region  V_design/V* - 1 <= 0
     fval(1)   = (sum(xPhys(:))-solidcount)/(volfrac*ndesign) - 1;
     dfdx(1,:) = dvol(:)'/(volfrac*ndesign);
-    % constraints 2..1+nBolts: bolt-failure robustness g_k = c_fail,k/c_nom - 1 - tau <= 0
+    % bolt-failure robustness constraints: g_k = c_fail,k/c_nom - 1 - tau <= 0
     gk_vals = zeros(nBolts,1);
     if useRobust
       for k = 1:nBolts
@@ -384,21 +511,54 @@ while (change > 0.01) && (loop < maxloop)
         else
           dcfk_dxbar = -penal*(E0-Emin)*xPhys.^(penal-1).*cefk;
         end
-        gk_vals(k)  = cfk/cW - 1;
-        fval(1+k)   = gk_vals(k) - tau;
-        drk_dxbar   = (dcfk_dxbar*cW - cfk*dcn_dxbar)/cW^2;       % quotient rule
-        gk          = chainBack(drk_dxbar, P, st);
-        dfdx(1+k,:) = gk(:)';
+        gk_vals(k)       = cfk/cW - 1;
+        fval(iBolt(k))   = gk_vals(k) - tau;
+        drk_dxbar        = (dcfk_dxbar*cW - cfk*dcn_dxbar)/cW^2;   % quotient rule
+        gk               = chainBack(drk_dxbar, P, st);
+        dfdx(iBolt(k),:) = gk(:)';
+      end
+    end
+    % local-volume (infill) constraint: the p-norm of the neighbourhood density of
+    % the DESIGN material must stay <= vol_local, so the mass spreads out (Jun Wu 2017).
+    if useInfill
+      xloc = TF'*(LF'\(LF\(TF*(xPhys(:).*dmask))));    % local volume fraction (design material)
+      Sloc = sum(xloc.^pInfill);
+      fval(iInf)   = Sloc^(1/pInfill)/vol_local_pNorm - 1;
+      dpn  = Sloc^(1/pInfill-1) * xloc.^(pInfill-1);   % d(pNorm)/d(xloc)
+      gpde = TF'*(LF'\(LF\(TF*dpn)));                  % back through the symmetric PDE filter
+      gI   = chainBack(reshape(dmask.*gpde, nely,nelx), P, st);   % -> d/dx (filter chain)
+      dfdx(iInf,:) = gI(:)'/vol_local_pNorm;
+    end
+    % per-strut equal-material constraints: each region must hold >= Vtar material.
+    % Combined with the global volume cap (sum <= V*), and since nReg*Vtar = V*,
+    % the lower bounds force every region to hold EXACTLY V*/nReg -> equal mass.
+    if useRegions
+      for e = 1:nReg
+        Ve = sum(xPhys(regMask{e}));
+        fval(iReg(e))   = 1 - Ve/Vtar;                       % Ve >= Vtar  (<=0 when satisfied)
+        dVe = chainBack(double(regMask{e}), P, st);          % d(Ve)/dx
+        dfdx(iReg(e),:) = -dVe(:)'/Vtar;
       end
     end
     dfdx2 = 0*dfdx;
-    [xmma,~,~,~,~,~,~,~,~,low,upp] = mmasub(m,n,loop,x(:),xminvec,xmaxvec, ...
+    % per-iteration move limit: the local-volume / per-region constraints can
+    % oscillate without one.
+    xlo = xminvec;  xhi = xmaxvec;
+    if useInfill || useRegions
+      mv  = 0.1;
+      xlo = max(xminvec, x(:)-mv);
+      xhi = min(xmaxvec, x(:)+mv);
+    end
+    [xmma,~,~,~,~,~,~,~,~,low,upp] = mmasub(m,n,loop,x(:),xlo,xhi, ...
         xold1,xold2,f0val,df0dx,df0dx2,fval,dfdx,dfdx2,low,upp, ...
         a0MMA,aMMA,cMMA,dMMA,asyinitMMA);
     xold2 = xold1;  xold1 = x(:);
     xnew = reshape(xmma,nely,nelx);
     xnew(total_void) = 0; xnew(passive_solid) = 1;   % freeze passive cells (bounds stay [0,1])
-    if useRobust, gtxt = sprintf('  gmax:%6.3f',max(gk_vals)); else gtxt = ''; end
+    gtxt = '';
+    if useRobust,  gtxt = [gtxt sprintf('  gmax:%6.3f',max(gk_vals))]; end
+    if useInfill,  gtxt = [gtxt sprintf('  vloc:%+5.2f',fval(iInf))];  end  % <0 = local-volume cap satisfied
+    if useRegions, gtxt = [gtxt sprintf('  reg:%+5.2f',max(fval(iReg)))]; end % <0 = all regions balanced
   end
 
   change = max(abs(xnew(:)-x(:)));
@@ -518,6 +678,10 @@ function [cW, ceW] = solveWeighted(xP, fdofs, P)
 % fdofs = the free DOFs (changes between nominal and bolt-failure scenarios).
 sK = reshape(P.KE(:)*(P.Emin+xP(:)'.^P.penal*(P.E0-P.Emin)),64*P.nelx*P.nely,1);
 K  = sparse(P.iK,P.jK,sK);  K = (K+K')/2;
+K  = K + P.kart*speye(P.ndof);   % weak artificial ground: when a bolt is released and leaves a
+                                 % near-mechanism, this keeps K non-singular so the solve returns a
+                                 % large-but-FINITE compliance with a usable gradient (no zero-grad stall).
+                                 % At 1e-8 vs solid 1, the nominal solve is unaffected.
 cW = 0;  ceW = zeros(P.nely,P.nelx);
 for iLC = 1:P.nLC
   Ui = zeros(P.ndof,1);
