@@ -1,0 +1,13 @@
+# MATLAB
+*.asv
+*.m~
+*.mex*
+*.mlappinstall
+*.mltbx
+slprj/
+*.slxc
+
+# OS / editor
+Thumbs.db
+.DS_Store
+.vscode/
